@@ -1,236 +1,138 @@
-# Microservices with Go starter project
+# Voom
 
-This is the Microservices with Go course project using Kubernetes for both local development and for production.
+Voom is a Go based, microservice style ride hailing backend with a Next.js web
+client. It models the core pieces of a ride sharing platform: real time driver
+location streaming, trip lifecycle orchestration, fare estimation, and payment
+processing.
 
-The goal of this template is to provide a stable starting point for building microservices with Go. 
-It comes basic, already configured Tiltfile, Dockerfiles, and a basic architecture for building microservices.
+The repository is intentionally set up to run on a local Kubernetes cluster via
+[Tilt](https://tilt.dev/) so the full topology (API gateway, services,
+RabbitMQ, Jaeger) can be brought up with a single command.
 
-## Installation
-The project requires a couple tools to run, most of which are part of many developer's toolchains.
+## Architecture
 
-- Docker
-- Go
-- Tilt
-- A local Kubernetes cluster
-
-### MacOS
-
-1. Install Homebrew from [Homebrew's official website](https://brew.sh/)
-
-2. Install Docker for Desktop from [Docker's official website](https://www.docker.com/products/docker-desktop/)
-
-3. Install Minikube from [Minikube's official website](https://minikube.sigs.k8s.io/docs/)
-
-4. Install Tilt from [Tilt's official website](https://tilt.dev/)
-
-5. Install Go on MacOS using Homebrew:
-```bash
-brew install go
+```
+              +---------+        WebSocket / REST
+  Clients --> | Next.js | -----------------------+
+              +---------+                         |
+                                                  v
+                                           +-------------+
+                                           | api-gateway |
+                                           +------+------+
+                                                  |
+                           +----------------------+----------------------+
+                           | gRPC                                        | gRPC
+                           v                                             v
+                   +---------------+   RabbitMQ events     +----------------+
+                   |  trip-service | <-------------------> | driver-service |
+                   +-------+-------+                       +----------------+
+                           |
+                           | RabbitMQ events
+                           v
+                   +-----------------+
+                   | payment-service | --> Stripe
+                   +-----------------+
 ```
 
-6. Make sure [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-macos/) is installed.
+- `services/api-gateway`: Echo based HTTP / WebSocket edge. Fans requests out
+  to trip and driver services over gRPC and streams updates back to clients.
+- `services/trip-service`: Trip lifecycle, fare estimation, and OSRM based
+  routing. Publishes and consumes RabbitMQ events.
+- `services/driver-service`: Driver registration, geohash based proximity
+  lookup, and trip assignment.
+- `services/payment-service`: Stripe backed payment flow driven by trip events.
+- `shared/`: Reusable contracts, messaging primitives (connection manager,
+  queue consumer, publisher), OpenTelemetry tracing helpers, retry utilities,
+  and generated protobuf stubs.
+- `web/`: Next.js 15 frontend with Leaflet maps, Tailwind, and shadcn style UI
+  components.
 
-### Windows (WSL)
+## Tech stack
 
-This is a step by step guide to install Go on Windows using WSL.
-You can either install via WSL (recommended) or using powershell (not covered, but similar to WSL).
+- Go 1.24, Echo, gRPC / Protocol Buffers
+- RabbitMQ for asynchronous messaging
+- MongoDB (production manifests)
+- Stripe for payments
+- OpenTelemetry and Jaeger for distributed tracing
+- Next.js 15, React, Tailwind, Leaflet
+- Tilt and Kubernetes for local and production deployment
 
-1. Install WSL for Windows from [Microsoft's official website](https://learn.microsoft.com/en-us/windows/wsl/install)
+## Prerequisites
 
-2. Install Docker for Windows from [Docker's official website](https://www.docker.com/products/docker-desktop/)
+- [Docker](https://www.docker.com/products/docker-desktop/)
+- [Go 1.24+](https://go.dev/dl/)
+- [Tilt](https://tilt.dev/)
+- A local Kubernetes cluster (Docker Desktop, Minikube, or kind)
+- [kubectl](https://kubernetes.io/docs/tasks/tools/)
+- Node.js 20+ for the web client (see `web/.nvmrc`)
 
-3. Install Minikube from [Minikube's official website](https://minikube.sigs.k8s.io/docs/)
+## Quick start
 
-4. Install Tilt from [Tilt's official website](https://tilt.dev/)
-
-5. Install Go on Windows using WSL:
-```bash
-# 1. Get the Go binary
-wget https://dl.google.com/go/go1.23.0.linux-amd64.tar.gz
-
-# 2. Extract the tarball
-sudo tar -xvf go1.23.0.linux-amd64.tar.gz
-
-# 3. Move the extracted folder to /usr/local
-sudo mv go /usr/local
-
-# 4. Add Go to PATH (following the steps from the video)
-cd ~
-explorer.exe .
-
-# Open .bashrc file and add following lines at the bottom and save the file.
-export GOROOT=/usr/local/go
-export GOPATH=$HOME/go
-export PATH=$GOPATH/bin:$GOROOT/bin:$PATH
-
-# 5. Verify the installation
-go version
-```
-
-6. Make sure [kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl-macos/) is installed.
-
-## Run
+Clone and bring the full stack up on your local cluster:
 
 ```bash
+git clone https://github.com/officialasishkumar/voom.git
+cd voom
 tilt up
 ```
 
-## Monitor
+Tilt watches source directories, rebuilds service images on change, and live
+reloads pods. The web client is exposed via the Tilt UI; the API gateway is
+port forwarded through the generated Kubernetes manifests.
+
+To tear everything down:
 
 ```bash
-kubectl get pods
+tilt down
 ```
 
-or
+## Running pieces individually
+
+Build all Go binaries:
 
 ```bash
-minikube dashboard
+go build ./...
 ```
 
-## Deployment (Google Cloud example)
-It's advisable to first run the steps manually and then build a proper CI/CD flow according to your infrastructure.
-
-## 0. Environments
-```bash
-REGION: europe-west1 # change according to your location
-PROJECT_ID: <your-gcp-project-id>
-```
-
-## 1. Create and Switch to Application Namespace
-```bash
-# Create the namespace
-kubectl apply -f infra/production/k8s/namespace.yaml
-
-# Switch to the namespace for subsequent commands
-kubectl config set-context --current --namespace=ride-sharing
-```
-
-## 2. Build Docker Images
-Build all docker images and tag them accordingly to push to Artifact Registry.
-```bash
-# Api gateway 
-docker build -t {REGION}-docker.pkg.dev/{PROJECT_ID}/ride-sharing/api-gateway:latest --platform linux/amd64 -f infra/production/docker/api-gateway.Dockerfile .
-
-# Driver service 
-docker build -t {REGION}-docker.pkg.dev/{PROJECT_ID}/ride-sharing/driver-service:latest --platform linux/amd64 -f infra/production/docker/driver-service.Dockerfile .
-
-# Trip service 
-docker build -t {REGION}-docker.pkg.dev/{PROJECT_ID}/ride-sharing/trip-service:latest --platform linux/amd64 -f infra/production/docker/trip-service.Dockerfile .
-
-# Payment service 
-docker build -t {REGION}-docker.pkg.dev/{PROJECT_ID}/ride-sharing/payment-service:latest --platform linux/amd64 -f infra/production/docker/payment-service.Dockerfile .
-```
-
-## 3. Create a Artifact Registry repository
-Go to Google Cloud > Artifact Registry and manually create a docker repository to host your project images. 
-
-## 4. Push the Docker images to artifact registry
-
-Docker push the images. 
-If you get errors pushing:
-1. Make sure to `gcloud login`, select the right project or even `gcloud init`.
-2. Configure artifact on your docker config `gcloud auth configure-docker {REGION}-docker.pkg.dev` [Docs](https://cloud.google.com/artifact-registry/docs/docker/pushing-and-pulling#cred-helper)
-
-
-## 5. Create a Google Kubernetes Cluster
-You can either run a `gcloud` command to start a GKE cluster or manually create a cluster on the UI (recommended).
-
-## 6. Update manifests files
-
-Connect to your remote cluster and apply the kubernetes manifests.
+Regenerate protobuf stubs (requires `protoc`, `protoc-gen-go`, and
+`protoc-gen-go-grpc`):
 
 ```bash
-gcloud container clusters get-credentials ride-sharing --region {REGION}--project {PROJECT_ID}
+make generate-proto
 ```
 
-Next, upload each manifest by hand to make sure the correct order is maintained.
+Run the web client standalone:
 
 ```bash
-# First, apply the app-config secret
-kubectl apply -f infra/production/k8s/app-config.yaml
-
-# Storage
-kubectl apply -f infra/production/k8s/mongodb-deployment.yaml
-kubectl apply -f infra/production/k8s/mongodb-express-deployment.yaml
-
-# Jaeger
-kubectl apply -f infra/production/k8s/jaeger-deployment.yaml
-
-# RabbitMQ
-kubectl apply -f infra/production/k8s/rabbitmq-deployment.yaml
-
-# Then, apply the services
-kubectl apply -f infra/production/k8s/api-gateway-deployment.yaml
-kubectl apply -f infra/production/k8s/driver-service-deployment.yaml
-kubectl apply -f infra/production/k8s/trip-service-deployment.yaml
-kubectl apply -f infra/production/k8s/payment-service-deployment.yaml
+cd web
+npm install
+npm run dev
 ```
 
-If you need to redeploy you can use the same command above or just `kubectl apply -f infra/production/k8s`
-Sometimes pods might need to be deleted for new ones to be deployed.
+## Deployment
 
-```bash
-kubectl get pods
-kubectl delete pod <pod-name>
+Production Kubernetes manifests live under `infra/production/k8s/`. A step by
+step walkthrough of deploying to Google Kubernetes Engine (image build, push
+to Artifact Registry, namespace setup, manifest apply order, and optional
+managed TLS via Ingress) is available in the repository history; adapt the
+commands to your own cloud provider and registry.
 
-# or for all deployments
-kubectl rollout restart deployment
+## Project layout
+
+```
+voom/
+  docs/                architecture notes and diagrams
+  infra/               Dockerfiles and Kubernetes manifests
+  proto/               .proto source for trip and driver services
+  services/            api-gateway, trip, driver, payment microservices
+  shared/              shared Go packages (messaging, tracing, types, ...)
+  tools/               repo tooling (service scaffolding, etc.)
+  web/                 Next.js web client
+  Makefile
+  Tiltfile
+  README.md
 ```
 
-## 7. Enjoy!
-```bash
-Get the External IP from the api-gateway
-kubectl get services
-```
+## License
 
-Go back to locally developing your project by changing kubernetes context
-```bash
-kubectl config get-contexts
-
-# For Docker Desktop
-kubectl config use-context docker-desktop
-
-# OR for Minikube
-kubectl config use-context minikube
-```
-
-## Adding HTTPS to your API
-0. Reserve a static IP in GCP:
-Go to the Google Cloud Console → VPC Network → External IP addresses.
-Click "RESERVE STATIC ADDRESS".
-Name it api-gateway-ip (to match your annotation).
-Choose the same region as your GKE cluster (or "global" if using a global Ingress).
-
-Confirm your IP exists:
-```bash
-gcloud compute addresses list
-```
-
-1. Add the ingress deployment
-2. Change from LoadBalancer to ClusterIP
-3. Apply the config
-```bash
-kubectl apply -f infra/production/k8s/api-gateway-ingress.yaml
-kubectl apply -f infra/production/k8s/api-gateway-deployment.yaml
-```
-4. Get the IP address: 
-```bash
-kubectl get ingress api-gateway-ingress
-```
-
-You should also wait for SSL certificate to be provisioned. Check the status:
-
-```bash
-kubectl describe managedcertificate api-gateway-cert
-```
-
-Once the certificate is provisioned (you'll see a "Provisioning" status change to "Active")
-
-5. The Ingress will automatically provision a Google-managed SSL certificate for the IP address. You can access your API using:
-```bash
-https://<IP_ADDRESS>
-```
-
-Note: Since this is using a self-signed certificate, browsers will show a security warning. This is normal and expected. You can:
-Accept the warning in your browser (not recommended for production)
-Use a proper domain name (recommended for production)
+Released under the [MIT License](LICENSE).
